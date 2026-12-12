@@ -2,7 +2,6 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
-const nodemailer = require("nodemailer");
 require("dotenv").config();
 
 const Email = require("./models/Email");
@@ -20,22 +19,15 @@ mongoose
     console.log("MongoDB Connection Error:", error.message)
   );
 
-// Nodemailer Configuration
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-});
-
 // Backend Home Route
 app.get("/", (req, res) => {
   res.send("Mailora Backend is Running!");
 });
 
-// Send Email Route
+// Send Email Route using Brevo API
 app.post("/api/send", async (req, res) => {
+  let emailRecord;
+
   try {
     const { recipients, subject, body } = req.body;
 
@@ -60,19 +52,44 @@ app.post("/api/send", async (req, res) => {
       });
     }
 
-    const emailRecord = await Email.create({
+    emailRecord = await Email.create({
       recipients: cleanRecipients,
       subject,
       body,
       status: "Failed",
     });
 
-    await transporter.sendMail({
-      from: process.env.EMAIL_USER,
-      to: cleanRecipients,
-      subject,
-      text: body,
-    });
+    const response = await fetch(
+      "https://api.brevo.com/v3/smtp/email",
+      {
+        method: "POST",
+        headers: {
+          "api-key": process.env.BREVO_API_KEY,
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+        },
+        body: JSON.stringify({
+          sender: {
+            name: "Mailora",
+            email: process.env.EMAIL_USER,
+          },
+          to: cleanRecipients.map((email) => ({
+            email,
+          })),
+          subject,
+          textContent: body,
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.text();
+      console.log("Brevo API Error:", errorData);
+
+      return res.status(500).json({
+        message: "Email sending failed. Please check your Brevo settings.",
+      });
+    }
 
     emailRecord.status = "Sent";
     await emailRecord.save();
